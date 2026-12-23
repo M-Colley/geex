@@ -149,17 +149,20 @@ grab_psiFUN.geeglm <- function(object, data, ...){
 
 grab_psiFUN.merMod <- function(object, data, numderiv_opts = NULL,...)
 {
-  ## Warnings ##
-  if(length(lme4::getME(object, 'theta')) > 1){
-    stop('make_eefun.merMod currently does not handle >1 random effect')
+  if (lme4::isREML(object)) {
+    stop('grab_psiFUN.merMod does not support REML fits; refit with REML = FALSE')
+  }
+  cnms <- lme4::getME(object, 'cnms')
+  if (length(cnms) != 1L || !identical(cnms[[1L]], '(Intercept)')) {
+    stop('grab_psiFUN.merMod currently only handles a single random intercept')
   }
 
   fm     <- grab_fixed_formula(model = object)
   X      <- grab_design_matrix(data = data, rhs_formula = fm, ...)
-  Y      <- grab_response(data = data, formula = stats::formula(object))
-  family <- object@resp$family
+  Y      <- grab_response(data = data, formula = stats::formula(object, fixed.only = TRUE))
+  family <- stats::family(object)
   lnkinv <- family$linkinv
-  objfun <- objFun_merMod(family$family)
+  objfun <- objFun_merMod(family$family, link = family$link)
 
   function(theta){
     args <- list(func = objfun, x = theta, response = Y, xmatrix = X, linkinv = lnkinv)
@@ -171,13 +174,49 @@ grab_psiFUN.merMod <- function(object, data, numderiv_opts = NULL,...)
 # Objective Function for merMod object
 #
 # @param family distribution family of objective function
+# @param link optional link name for family validation
 # @param ... additional arguments pass to objective function
 #------------------------------------------------------------------------------#
 
-objFun_merMod <- function(family, ...){
+objFun_merMod <- function(family, link = NULL, ...){
+  if (identical(family, "gaussian") && !is.null(link) && !identical(link, "identity")) {
+    stop('Objective function for this link/family not defined')
+  }
   switch(family,
          binomial = objFun_glmerMod_binomial,
+         gaussian = objFun_lmerMod_gaussian,
          stop('Objective function for this link/family not defined'))
+}
+
+#------------------------------------------------------------------------------#
+# Objective Function for Gaussian Linear Mixed Model Likelihood
+#
+# @param parms vector of parameters (beta, theta, sigma) matching
+#   unlist(lme4::getME(object, c("beta", "theta", "sigma")))
+# @param response vector of response values
+# @param xmatrix the matrix of covariates
+# @param linkinv inverse link function
+#------------------------------------------------------------------------------#
+
+objFun_lmerMod_gaussian <- function(parms, response, xmatrix, linkinv)
+{
+  p <- ncol(xmatrix)
+  if (length(parms) != p + 2L) {
+    stop('parms must have length ncol(xmatrix) + 2 (beta, theta, sigma)')
+  }
+  beta     <- parms[seq_len(p)]
+  re_theta <- parms[p + 1L]
+  sigma    <- parms[p + 2L]
+
+  mu <- linkinv(drop(xmatrix %*% beta))
+  r  <- response - mu
+  n  <- length(r)
+  ve <- sigma^2
+  vb <- (re_theta * sigma)^2
+
+  logdet <- (n - 1) * log(ve) + log(ve + n * vb)
+  quad   <- sum(r^2) / ve - (vb / (ve * (ve + n * vb))) * (sum(r))^2
+  -0.5 * (n * log(2 * pi) + logdet + quad)
 }
 
 #------------------------------------------------------------------------------#
